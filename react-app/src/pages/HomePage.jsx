@@ -14,19 +14,19 @@ import {
   computeWeeklyProgress,
   getStatusDiscoveryStats,
 } from "../utils/userStatusUtils.js";
-import { normalizeImportance, splitTasksByRepeatCycle } from "../utils/taskLabels.js";
+import {
+  normalizeImportance,
+  splitTasksByRepeatCycle,
+  getReminderLabel,
+  getCountdown,
+} from "../utils/taskLabels.js";
 import { celebrateCompletion, celebrateStatusDiscovery } from "../utils/celebrate.js";
 import MetaPillRow from "../components/MetaPillRow.jsx";
 
-// 既存 index.html の getReminderLabel と同じ実装。
-function getReminderLabel(task) {
-  if (task.notifyDate) {
-    return `通知日時：${task.notifyDate}${task.time ? " " + task.time : ""}`;
-  }
-  if (task.dueDate || task.date) {
-    return `期限：${task.dueDate || task.date}${task.dueTime ? " " + task.dueTime : ""}`;
-  }
-  return "日時未設定";
+// 締切までの残り時間（期限のないタスクは何も出さない）。
+function CountdownLabel({ task, now }) {
+  const countdown = getCountdown(task, now);
+  return countdown ? <span className="task-countdown">{countdown.text}</span> : null;
 }
 
 function getTaskTitle(task, fallback) {
@@ -194,6 +194,8 @@ function HomePage() {
   const activeTasks = visibleTasks.filter(isActiveTask);
   const nextTask = pickNextTask(activeTasks);
   const todaysActive = activeTasks.filter(isTodayTask).filter((task) => !nextTask || task.id !== nextTask.id);
+  // 「次にやるタスク」の締切までの残り時間。ホームで一番大きく見せる。
+  const nextTaskCountdown = nextTask ? getCountdown(nextTask, now) : null;
 
   const completionStats = computeCompletionStats(recentCompleted);
   // バッジ判定用：直近7日の移動窓（月曜になっても急にリセットされない）。
@@ -257,6 +259,7 @@ function HomePage() {
           <div className="task-card next-task-card">
             <div className="task-info">
               <h3>{getTaskTitle(nextTask, "無題のタスク")}</h3>
+              {nextTaskCountdown && <p className="next-task-countdown">{nextTaskCountdown.text}</p>}
               <p className="task-remind">{getReminderLabel(nextTask)}</p>
               <MetaPillRow task={nextTask} labelNames={labelNames} />
             </div>
@@ -288,7 +291,10 @@ function HomePage() {
                 />
                 <div className="task-info">
                   <h3>{getTaskTitle(task, "無題のタスク")}</h3>
-                  <p className="task-remind">{getReminderLabel(task)}</p>
+                  <p className="task-remind">
+                    {getReminderLabel(task)}
+                    <CountdownLabel task={task} now={now} />
+                  </p>
                   <MetaPillRow task={task} labelNames={labelNames} />
                 </div>
                 <Link to={`/postpone/${task.id}`} className="home-later-link">

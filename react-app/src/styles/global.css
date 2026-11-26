@@ -1375,6 +1375,25 @@ button:disabled {
   border: 1.5px solid var(--accent);
 }
 
+/* 締切までのカウントダウン。カード・一覧では期限の横に小さく、ホームの「次にやるタスク」では大きく出す。
+   急ぎ度による色分けは保留中（BACKLOG）なので、今は色を変えず太字だけにしている。 */
+.task-countdown {
+  margin-left: 8px;
+  color: var(--text);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.task-info .next-task-countdown {
+  margin: 2px 0 6px;
+  color: var(--text);
+  font-size: 26px;
+  font-weight: 800;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+
 .home-later-link {
   align-self: center;
   flex-shrink: 0;

@@ -1,18 +1,7 @@
 import { useState } from "react";
-import { getTaskLabel } from "../utils/taskLabels.js";
+import { getTaskLabel, getReminderLabel, getCountdown } from "../utils/taskLabels.js";
 import { formatDate, formatDateTimeJa } from "../utils/dateUtils.js";
 import MetaPillRow from "./MetaPillRow.jsx";
-
-// 既存 task-list.html / index.html の getReminderLabel と同じ実装。
-function getReminderLabel(task) {
-  if (task.notifyDate) {
-    return `通知日時：${task.notifyDate}${task.time ? " " + task.time : ""}`;
-  }
-  if (task.dueDate || task.date) {
-    return `期限：${task.dueDate || task.date}${task.dueTime ? " " + task.dueTime : ""}`;
-  }
-  return "日時未設定";
-}
 
 function getTaskTitle(task, fallback) {
   return task.title || task.name || fallback;
@@ -39,12 +28,15 @@ function TrashIcon() {
 //                        （元の期限・あとでやるにした時間・後回し回数・最後に後回しにした日を追加表示。
 //                        アクションはactiveと同じ完了/あとでやる/編集/削除）
 // compact             : 既存 .task-card-compact 相当（completed-tasks.html は常に compact）
+// now                 : 締切までのカウントダウン用の現在時刻。呼び出し側の useNow() を渡すと毎分更新される
+//                        （渡さない場合は描画した時点の時刻で計算する）。
 function TaskCard({
   task,
   variant = "active",
   compact = false,
   labelNames,
   cycleStatus = null,
+  now = null,
   onComplete,
   onDelete,
   onEdit,
@@ -176,6 +168,8 @@ function TaskCard({
   const later = String(task.status || "").trim() === "後でやる";
   const memo = task.memo || task.description || "";
   const isPostponed = variant === "postponed";
+  // 今回分を完了済みで次の周回待ちの繰り返しタスクには出さない（次の締切までの残り時間は、今やることではないため）。
+  const countdown = cycleStatus ? null : getCountdown(task, now || new Date());
 
   return (
     <div className={cardClassName} style={cardStyle}>
@@ -212,7 +206,10 @@ function TaskCard({
             </>
           ) : (
             <>
-              <p className="task-remind">📅 {getReminderLabel(task)}</p>
+              <p className="task-remind">
+                📅 {getReminderLabel(task)}
+                {countdown && <span className="task-countdown">{countdown.text}</span>}
+              </p>
               {cycleStatus ? (
                 <span className="status-pill status-cycle-done">
                   次回：{formatDateTimeJa(cycleStatus.nextDueDate)}

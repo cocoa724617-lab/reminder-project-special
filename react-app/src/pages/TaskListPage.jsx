@@ -121,6 +121,7 @@ function TaskListPage() {
               task={task}
               variant="active"
               labelNames={labelNames}
+              now={now}
               onComplete={handleComplete}
               onDelete={handleDelete}
               onEdit={handleEdit}

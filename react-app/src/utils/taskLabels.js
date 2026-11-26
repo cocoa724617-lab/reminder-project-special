@@ -52,9 +52,10 @@ export function isRepeatingTask(task) {
   return !!(task && task.repeat && task.repeat !== "none");
 }
 
-// 繰り返しタスクの「その回の締切」。期限時刻があればその時刻、日付だけならその日の終わり(翌日0:00)。
-// Cloud Functions側 computeCycleDeadline と同じ仕様（締切を過ぎると、サーバー側で次回の期限へ自動で繰り越される）。
-function getCycleDeadline(dueDateStr, dueTimeStr) {
+// タスクの締切。期限時刻があればその時刻、日付だけならその日の終わり(翌日0:00)。
+// Cloud Functions側 computeCycleDeadline と同じ仕様。通知・繰り返しタスクの自動繰り越し・カウントダウン・
+// 並び順がすべてこの締切を基準にする。
+export function getCycleDeadline(dueDateStr, dueTimeStr) {
   const deadline = combineDueDateTime(dueDateStr, dueTimeStr);
   if (!deadline) return null;
   if (!dueTimeStr) deadline.setDate(deadline.getDate() + 1);
@@ -69,6 +70,30 @@ export function formatTimeLeftJa(totalMinutes) {
   const hours = Math.floor((totalMinutes % 1440) / 60);
   const minutes = totalMinutes % 60;
   return [days && `${days}日`, hours && `${hours}時間`, minutes && `${minutes}分`].filter(Boolean).join("");
+}
+
+// 締切までのカウントダウン表示。期限のないタスクは null（何も表示しない）。
+// 残り分数は切り上げる（通知文の「締め切りまであと◯」と同じ丸め方）。
+// minutesLeft も返しておく：急ぎ度の色分けや「いつから表示するか」の設定を後から足すときに使う。
+export function getCountdown(task, now = new Date()) {
+  const deadline = getCycleDeadline(task?.dueDate || task?.date, task?.dueTime);
+  if (!deadline) return null;
+
+  const currentDate = toDate(now) || new Date();
+  const minutesLeft = Math.ceil((deadline.getTime() - currentDate.getTime()) / 60000);
+  if (minutesLeft <= 0) return { text: "締切を過ぎています", minutesLeft };
+  return { text: `あと${formatTimeLeftJa(minutesLeft)}`, minutesLeft };
+}
+
+// タスクカード・ホームの「📅 期限：〜」表示。以前は TaskCard.jsx と HomePage.jsx に同じものがあったので1つにまとめた。
+export function getReminderLabel(task) {
+  if (task.notifyDate) {
+    return `通知日時：${task.notifyDate}${task.time ? " " + task.time : ""}`;
+  }
+  if (task.dueDate || task.date) {
+    return `期限：${task.dueDate || task.date}${task.dueTime ? " " + task.dueTime : ""}`;
+  }
+  return "日時未設定";
 }
 
 // taskService.js の computeNextDueDate の逆：1周期前の期限(YYYY-MM-DD)を求める。
