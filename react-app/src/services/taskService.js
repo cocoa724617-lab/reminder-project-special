@@ -9,7 +9,6 @@ import {
   query,
   where,
   serverTimestamp,
-  increment,
   Timestamp,
   runTransaction,
 } from "firebase/firestore";
