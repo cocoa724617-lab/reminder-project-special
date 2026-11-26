@@ -4,24 +4,34 @@ import { useAuth } from "../contexts/useAuth.js";
 import { useTask, useLabelNames } from "../hooks/useTasks.js";
 import { useFcmToken } from "../hooks/useFcmToken.js";
 import { saveTask, deleteTask } from "../services/taskService.js";
-import { TASK_LABELS, getTaskLabel, normalizeImportance, normalizeUrgency } from "../utils/taskLabels.js";
+import {
+  TASK_LABELS,
+  getTaskLabel,
+  normalizeImportance,
+  normalizeUrgency,
+  formatTimeLeftJa,
+} from "../utils/taskLabels.js";
 import CalendarDatePicker from "../components/CalendarDatePicker.jsx";
 import TimeSelect from "../components/TimeSelect.jsx";
 
-// 「必ず通知する時間」の選択肢：期限からの相対オフセット（分/時間/日/週前）。
-const FIXED_REMINDER_GROUPS = [
-  { unit: "minutes", label: "分前", values: [1, 2, 3, 4, 5, 10, 15, 30] },
-  { unit: "hours", label: "時間前", values: [1, 2, 3, 4, 8, 12] },
-  { unit: "days", label: "日前", values: [1, 2, 3, 4, 5, 6] },
-  { unit: "weeks", label: "週間前", values: [1, 2, 3, 4] },
-];
-const FIXED_REMINDER_UNITS = new Set(FIXED_REMINDER_GROUPS.map((group) => group.unit));
+// 「必ず通知する時間」は締切の「◯時間◯分前」で設定し、{ unit: "minutes", value: 合計の分 } で保存する。
+// 設定できるのは24時間前まで（Cloud Functions側 MAX_FIXED_REMINDER_MINUTES と同じ値）。
+const MAX_FIXED_REMINDER_MINUTES = 24 * 60;
 
-// 期限からの相対オフセットとして計算できない古い形式（絶対日時 {date, time}）のデータは無視する。
+// 保存済みの設定をフォーム用に整える。以前のボタン選択式で保存された {unit: "hours"} は分に直し、
+// 24時間を超えるもの（「1日前」「1週間前」など）や、古い絶対日時形式 {date, time} は捨てる。
+// 重複を除いて、締切から遠い順（分が大きい順）に並べる。
 function sanitizeFixedReminders(value) {
-  return Array.isArray(value)
-    ? value.filter((r) => r && FIXED_REMINDER_UNITS.has(r.unit) && Number.isFinite(Number(r.value)))
-    : [];
+  if (!Array.isArray(value)) return [];
+  const minutesList = value
+    .map((r) => {
+      const v = Number(r && r.value);
+      if (r?.unit === "hours") return v * 60;
+      if (r?.unit === "minutes") return v;
+      return NaN;
+    })
+    .filter((m) => Number.isInteger(m) && m > 0 && m <= MAX_FIXED_REMINDER_MINUTES);
+  return [...new Set(minutesList)].sort((a, b) => b - a).map((m) => ({ unit: "minutes", value: m }));
 }
 
 function toDateStr(date) {
@@ -80,9 +90,12 @@ function TaskFormPage() {
   // 直近でフォームに反映した既存タスクのidを覚えておき、非同期取得が終わって
   // existingTask が変化した瞬間だけ1回フォームへ反映する（レンダー中に条件付きでsetStateする公式パターン）。
   const [hydratedTaskId, setHydratedTaskId] = useState(null);
-  // 通知回数・固定通知時刻は普段は畳んでおく（新規作成時のデフォルトのまま使う人が大半のため）。
+  // 固定通知時刻は普段は畳んでおく。
   // 既存タスクに固定通知時刻が設定済みの場合だけ、編集時に見失わないよう開いた状態にする。
   const [isNotifyDetailsOpen, setIsNotifyDetailsOpen] = useState(false);
+  // 「必ず通知する時間」の入力中の値（［追加］で fixedReminders に入る）。
+  const [reminderHours, setReminderHours] = useState(1);
+  const [reminderMinutes, setReminderMinutes] = useState(0);
 
   if (existingTask && existingTask.id !== hydratedTaskId) {
     setHydratedTaskId(existingTask.id);
@@ -116,18 +129,26 @@ function TaskFormPage() {
     updateField("dueDate", toDateStr(base));
   }
 
-  // オフセットは期限（日付+時刻）を基準に計算するため、両方揃っていないと選べない。
-  const canUseFixedReminders = !!form.dueDate && form.dueTimeEnabled;
+  // オフセットは締切を基準に計算するため、期限の日付が無いと選べない。
+  // 時刻が無い（日付だけの）場合は、その日の24:00を締切として計算する（Cloud Functions側 computeCycleDeadline）。
+  const canUseFixedReminders = !!form.dueDate;
 
-  // 選択済みなら外し、未選択なら追加する（複数選択可）。
-  function toggleFixedReminderOption(unit, value) {
-    setForm((prev) => {
-      const isSelected = prev.fixedReminders.some((r) => r.unit === unit && r.value === value);
-      const fixedReminders = isSelected
-        ? prev.fixedReminders.filter((r) => !(r.unit === unit && r.value === value))
-        : [...prev.fixedReminders, { unit, value }];
-      return { ...prev, fixedReminders };
-    });
+  const pendingReminderMinutes = reminderHours * 60 + reminderMinutes;
+  const canAddFixedReminder =
+    pendingReminderMinutes > 0 &&
+    pendingReminderMinutes <= MAX_FIXED_REMINDER_MINUTES &&
+    !form.fixedReminders.some((r) => r.value === pendingReminderMinutes);
+
+  function addFixedReminder() {
+    if (!canAddFixedReminder) return;
+    setForm((prev) => ({
+      ...prev,
+      fixedReminders: sanitizeFixedReminders([...prev.fixedReminders, { unit: "minutes", value: pendingReminderMinutes }]),
+    }));
+  }
+
+  function removeFixedReminder(minutes) {
+    setForm((prev) => ({ ...prev, fixedReminders: prev.fixedReminders.filter((r) => r.value !== minutes) }));
   }
 
   async function handleSave() {
@@ -341,32 +362,71 @@ function TaskFormPage() {
                 <div className="modal-field">
                   <span className="modal-field-label">必ず通知する時間</span>
                   {!canUseFixedReminders ? (
-                    <p className="fixed-reminder-disabled-note">期限の日付と時刻を設定すると選べるようになります。</p>
+                    <p className="fixed-reminder-disabled-note">期限の日付を設定すると選べるようになります。</p>
                   ) : (
-                    <div className="fixed-reminder-groups">
-                      {FIXED_REMINDER_GROUPS.map((group) => (
-                        <div className="fixed-reminder-group" key={group.unit}>
-                          <span className="fixed-reminder-group-label">{group.label}</span>
-                          <div className="fixed-reminder-option-row">
-                            {group.values.map((value) => {
-                              const isSelected = form.fixedReminders.some(
-                                (r) => r.unit === group.unit && r.value === value,
-                              );
-                              return (
-                                <button
-                                  key={value}
-                                  type="button"
-                                  className={`fixed-reminder-option${isSelected ? " is-selected" : ""}`}
-                                  aria-pressed={isSelected}
-                                  onClick={() => toggleFixedReminderOption(group.unit, value)}
-                                >
-                                  {value}
-                                </button>
-                              );
-                            })}
-                          </div>
+                    <div className="fixed-reminder-editor">
+                      {!form.dueTimeEnabled && (
+                        <p className="fixed-reminder-hint">時刻を指定していないので、その日の24:00を締切として計算します。</p>
+                      )}
+                      <div className="fixed-reminder-input-row">
+                        <span className="fixed-reminder-unit">締切の</span>
+                        <div className="time-select">
+                          <select
+                            id="fixed-reminder-hours"
+                            aria-label="何時間前"
+                            value={reminderHours}
+                            onChange={(event) => setReminderHours(Number(event.target.value))}
+                          >
+                            {Array.from({ length: 25 }, (_, h) => (
+                              <option key={h} value={h}>
+                                {h}
+                              </option>
+                            ))}
+                          </select>
                         </div>
-                      ))}
+                        <span className="fixed-reminder-unit">時間</span>
+                        <div className="time-select">
+                          <select
+                            id="fixed-reminder-minutes"
+                            aria-label="何分前"
+                            value={reminderMinutes}
+                            onChange={(event) => setReminderMinutes(Number(event.target.value))}
+                          >
+                            {Array.from({ length: 60 }, (_, m) => (
+                              <option key={m} value={m}>
+                                {String(m).padStart(2, "0")}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <span className="fixed-reminder-unit">分前</span>
+                      </div>
+                      {pendingReminderMinutes > MAX_FIXED_REMINDER_MINUTES && (
+                        <p className="fixed-reminder-hint">設定できるのは24時間前までです。</p>
+                      )}
+                      <button
+                        type="button"
+                        className="add-fixed-reminder-button"
+                        onClick={addFixedReminder}
+                        disabled={!canAddFixedReminder}
+                      >
+                        ＋ この時間を追加
+                      </button>
+                      {form.fixedReminders.length > 0 && (
+                        <div className="fixed-reminder-option-row">
+                          {form.fixedReminders.map((r) => (
+                            <button
+                              key={r.value}
+                              type="button"
+                              className="fixed-reminder-option is-selected"
+                              aria-label={`${formatTimeLeftJa(r.value)}前を削除`}
+                              onClick={() => removeFixedReminder(r.value)}
+                            >
+                              {formatTimeLeftJa(r.value)}前 ×
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

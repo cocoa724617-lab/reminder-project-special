@@ -107,14 +107,21 @@ function buildAllowedInstantsForJstDate(y, m, d, startMinutes, endMinutes, exclu
   return instants;
 }
 
-// 「必ず通知する時間」(kind: "fixed")用：期限からの相対オフセット。
-const FIXED_REMINDER_UNIT_MS = {
-  minutes: 60 * 1000,
-  hours: 60 * 60 * 1000,
-  days: 24 * 60 * 60 * 1000,
-  weeks: 7 * 24 * 60 * 60 * 1000
-};
+// 「必ず通知する時間」(kind: "fixed")は締切の何分前かで持つ。設定できるのは24時間前まで。
+// クライアント側 TaskFormPage.jsx の MAX_FIXED_REMINDER_MINUTES と同じ値。
+const MAX_FIXED_REMINDER_MINUTES = 24 * 60;
 
+// fixedRemindersの1件を「締切の何分前か」に直す。新形式は {unit: "minutes"}。
+// {unit: "hours"} は「◯時間◯分前」入力に変える前の設定で、タスクを保存し直すまで残っているため分に直して使う。
+// 24時間を超えるもの（以前の「1日前」「1週間前」など）は使わない。
+function toFixedReminderMinutes(offset) {
+  const value = Number(offset && offset.value);
+  if (!Number.isFinite(value) || value <= 0) return null;
+  const minutes = offset.unit === "hours" ? value * 60 : offset.unit === "minutes" ? value : null;
+  return minutes && minutes <= MAX_FIXED_REMINDER_MINUTES ? minutes : null;
+}
+
+// 期限の時刻が無い（日付だけの）タスクも対象。その場合の締切はその日の24:00（computeCycleDeadline）。
 function shouldScheduleFixedReminders(task) {
   return (
     !!task &&
@@ -122,15 +129,8 @@ function shouldScheduleFixedReminders(task) {
     task.enabled !== false &&
     Array.isArray(task.fixedReminders) &&
     task.fixedReminders.length > 0 &&
-    !!task.dueDate &&
-    !!task.dueTime
+    !!task.dueDate
   );
-}
-
-// JSTは常にUTC+9のため、日付文字列+時刻文字列からそのままUTC Dateを組み立てられる。
-function computeDueDateTime(task) {
-  const date = new Date(`${task.dueDate}T${task.dueTime}:00+09:00`);
-  return Number.isNaN(date.getTime()) ? null : date;
 }
 
 // 通知本文に差し込む「期限：〜」表示用テキストを作る。dueDate（既存タスクではdate）を
@@ -166,6 +166,15 @@ function computeCycleDeadline(task) {
   return hasTime ? deadline : new Date(deadline.getTime() + 24 * 60 * 60 * 1000);
 }
 
+// 締切までの残り分数を「2日5時間12分」「2時間30分」「45分」の形にする（0の単位は省く）。
+// クライアント側 taskLabels.js の formatTimeLeftJa と同じ表記。変更する場合は両方揃えること。
+function formatTimeLeftJa(minutesLeft) {
+  const days = Math.floor(minutesLeft / 1440);
+  const hours = Math.floor((minutesLeft % 1440) / 60);
+  const minutes = minutesLeft % 60;
+  return [days && `${days}日`, hours && `${hours}時間`, minutes && `${minutes}分`].filter(Boolean).join("");
+}
+
 // react-app/src/utils/taskLabels.js の TASK_LABELS と同じ既定名（色自体は通知本文では使わないため持たない）。
 // 変更する場合はクライアント側とずれないよう両方直すこと。
 const TASK_LABEL_DEFAULT_NAMES = {
@@ -187,7 +196,7 @@ function resolveLabelName(color, labelNames) {
 // react-app/src/components/PostponeTimeSelector.jsx の選択肢と、通知の「1時間後」クイックアクションの
 // 固定ラベルをまとめて受け取り、実際の再通知時刻(Date)を計算する。
 // 「今日の夜」「明日の朝」はgetJstDateParts経由でJSTの日付を取り、+09:00を明示して組み立てる
-// （computeDueDateTimeと同じやり方。サーバーの実行タイムゾーン(UTC)に依存しないようにするため）。
+// （computeDeadlineDateと同じやり方。サーバーの実行タイムゾーン(UTC)に依存しないようにするため）。
 function computePostponeRemindAt(laterTime, now) {
   const addMs = (ms) => new Date(now.getTime() + ms);
 
@@ -231,22 +240,24 @@ async function createPostponeReminder(uid, taskId, task, userData, laterTime, no
   });
 }
 
-// 期限から各オフセット分だけ遡った通知時刻を計算する。計算結果が既に過去のものはスキップする
-// （期限まで3日しかないのに「1週間前」を選んだ場合など、保存直後に即時通知が飛ぶのを防ぐ）。
+// 締切から各オフセット分だけ遡った通知時刻を計算する。計算結果が既に過去のものはスキップする
+// （締切まで1時間しかないのに「3時間前」を設定した場合など、保存直後に即時通知が飛ぶのを防ぐ）。
 // 除外時間帯(「通知を辞めてほしい時間」)にかぶる場合は、その除外時間帯が終わる時刻までずらす。
+// ずらした結果が締切を過ぎるものは作らない（締切後の通知は、別途専用の通知を作る予定のため）。
 function computeFixedReminderTimes(task, now, excludeTimes) {
-  const dueDateTime = computeDueDateTime(task);
-  if (!dueDateTime) return [];
+  const deadline = computeCycleDeadline(task);
+  if (!deadline) return [];
 
   return task.fixedReminders
     .map((offset) => {
-      const unitMs = FIXED_REMINDER_UNIT_MS[offset && offset.unit];
-      const value = Number(offset && offset.value);
-      if (!unitMs || !Number.isFinite(value) || value <= 0) return null;
-      const remindAt = new Date(dueDateTime.getTime() - unitMs * value);
+      const minutes = toFixedReminderMinutes(offset);
+      if (!minutes) return null;
+      const remindAt = new Date(deadline.getTime() - minutes * 60 * 1000);
       return shiftPastExcludeTimes(remindAt, excludeTimes);
     })
-    .filter((remindAt) => remindAt && remindAt.getTime() > now.getTime());
+    .filter(
+      (remindAt) => remindAt && remindAt.getTime() > now.getTime() && remindAt.getTime() <= deadline.getTime()
+    );
 }
 
 // 「必ず通知する時間」の未通知予約をすべて作り直す（タスク編集のたび、繰り返しタスクの次回期限への
@@ -435,10 +446,13 @@ exports.sendReminderNotifications = onSchedule(
           // （ハードルを下げる狙い。重さを出す「締め切りが近づいています」はここでは使わない）。
           notificationBody = `${labelName}：${notificationTitle}\n開くだけでもOKだよ！`;
         } else {
-          // 「締め切りが近づいています！／ラベル名：タイトル／期限」の3行構成。
-          // 期限を持たないタスク（頻度指定のみなど）は締め切り自体が無いため、ラベル名とタイトルだけにする。
+          // 「締め切りまであと◯！／ラベル名：タイトル／期限」の3行構成。残り時間は送信した時刻から計算する。
+          // 期限を持たないタスクは締め切り自体が無いため、ラベル名とタイトルだけにする。
+          const cycleDeadline = computeCycleDeadline({ dueDate: dueDateStr, dueTime: task.dueTime });
+          const minutesLeft = cycleDeadline ? Math.ceil((cycleDeadline.getTime() - now.toMillis()) / 60000) : 0;
+          const headline = minutesLeft > 0 ? `締め切りまであと${formatTimeLeftJa(minutesLeft)}！` : "締め切りの時間です！";
           notificationBody = deadlineText
-            ? `締め切りが近づいています！\n${labelName}：${notificationTitle}\n${deadlineText}`
+            ? `${headline}\n${labelName}：${notificationTitle}\n${deadlineText}`
             : `${labelName}：${notificationTitle}`;
         }
       }

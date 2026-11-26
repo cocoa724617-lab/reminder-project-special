@@ -61,6 +61,16 @@ function getCycleDeadline(dueDateStr, dueTimeStr) {
   return deadline;
 }
 
+// 分数を「2日5時間12分」「2時間30分」「45分」の形にする（0の単位は省く）。
+// 確定通知の「◯時間◯分前」表示と、締切までのカウントダウン表示で共用する。
+// Cloud Functions側 formatTimeLeftJa（通知文の「締め切りまであと◯」）と同じ表記。変更する場合は両方揃えること。
+export function formatTimeLeftJa(totalMinutes) {
+  const days = Math.floor(totalMinutes / 1440);
+  const hours = Math.floor((totalMinutes % 1440) / 60);
+  const minutes = totalMinutes % 60;
+  return [days && `${days}日`, hours && `${hours}時間`, minutes && `${minutes}分`].filter(Boolean).join("");
+}
+
 // taskService.js の computeNextDueDate の逆：1周期前の期限(YYYY-MM-DD)を求める。
 function computePreviousDueDate(dueDateStr, repeat) {
   const base = combineDueDateTime(dueDateStr, null);

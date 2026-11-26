@@ -1838,22 +1838,37 @@ input.modal-name-input:focus {
   background-color: var(--surface-alt);
 }
 
-.fixed-reminder-groups {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
+.add-fixed-reminder-button:disabled {
+  color: var(--text-dim);
+  cursor: not-allowed;
+  background: transparent;
 }
 
-.fixed-reminder-group {
+/* 「必ず通知する時間」：締切の [時間]時間[分]分前 を選んで追加し、追加済みをチップで並べる。 */
+.fixed-reminder-editor {
   display: flex;
   flex-direction: column;
+  gap: 10px;
+}
+
+.fixed-reminder-input-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
 }
 
-.fixed-reminder-group-label {
+.fixed-reminder-unit {
+  color: var(--text-dim);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.fixed-reminder-hint {
+  margin: 0;
   color: var(--text-dim);
   font-size: 12px;
-  font-weight: 700;
+  line-height: 1.5;
 }
 
 .fixed-reminder-option-row {
