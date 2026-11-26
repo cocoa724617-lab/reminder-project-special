@@ -3,17 +3,17 @@ import { Link, useNavigate } from "react-router-dom";
 import { useTasks, useLabelNames, useRecentCompletedTasks } from "../hooks/useTasks.js";
 import { useNow } from "../hooks/useNow.js";
 import { celebrateCompletion } from "../utils/celebrate.js";
-import { splitTasksByRepeatCycle } from "../utils/taskLabels.js";
+import { splitTasksByRepeatCycle, compareByDeadline } from "../utils/taskLabels.js";
 import TaskCard from "../components/TaskCard.jsx";
 import EmptyState from "../components/EmptyState.jsx";
 
-// 既存 task-list.html と同じ並び順：後でやる状態のタスクを後ろへ回す（安定ソート）。
-// 「完了」状態のタスクは tasks コレクションに存在しないため、ここでは考慮不要。
+// 後でやる状態のタスクを後ろへまとめ（既存 task-list.html と同じ）、それぞれの中は締切が近い順に並べる。
+// 期限のないタスクは各まとまりの一番下。「完了」状態のタスクは tasks コレクションに存在しないため、ここでは考慮不要。
 function sortTasks(tasks) {
   return [...tasks].sort((a, b) => {
     const laterA = String(a.status || "").trim() === "後でやる" ? 1 : 0;
     const laterB = String(b.status || "").trim() === "後でやる" ? 1 : 0;
-    return laterA - laterB;
+    return laterA - laterB || compareByDeadline(a, b);
   });
 }
 

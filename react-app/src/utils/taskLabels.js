@@ -85,6 +85,15 @@ export function getCountdown(task, now = new Date()) {
   return { text: `あと${formatTimeLeftJa(minutesLeft)}`, minutesLeft };
 }
 
+// 締切が近い順に並べるための比較関数（Array.prototype.sort に渡す）。期限のないタスクは後ろ。
+// 締切を過ぎた一回きりのタスクは締切が一番古いので先頭に来る（＝いちばん急ぐもの扱い）。
+export function compareByDeadline(a, b) {
+  const deadlineA = getCycleDeadline(a?.dueDate || a?.date, a?.dueTime);
+  const deadlineB = getCycleDeadline(b?.dueDate || b?.date, b?.dueTime);
+  if (!deadlineA || !deadlineB) return (deadlineA ? 0 : 1) - (deadlineB ? 0 : 1);
+  return deadlineA.getTime() - deadlineB.getTime();
+}
+
 // タスクカード・ホームの「📅 期限：〜」表示。以前は TaskCard.jsx と HomePage.jsx に同じものがあったので1つにまとめた。
 export function getReminderLabel(task) {
   if (task.notifyDate) {

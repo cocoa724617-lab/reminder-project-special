@@ -15,8 +15,8 @@ import {
   getStatusDiscoveryStats,
 } from "../utils/userStatusUtils.js";
 import {
-  normalizeImportance,
   splitTasksByRepeatCycle,
+  compareByDeadline,
   getReminderLabel,
   getCountdown,
 } from "../utils/taskLabels.js";
@@ -60,24 +60,10 @@ function isActiveTask(task) {
   return status !== "完了" && status !== "後でやる";
 }
 
-const IMPORTANCE_RANK = { high: 0, medium: 1, low: 2 };
-
-// 既存 index.html の pickNextTask と同じ実装：今日やるタスクの中から重要度→期限の順で1件選ぶ。
+// 「次にやるタスク」：締切が一番近いものを選ぶ（以前は今日やるタスクの中から重要度→期限の順だった）。
+// 期限のあるタスクが1つも無い場合は、未完了タスクの先頭になる。
 function pickNextTask(activeTasks) {
-  const todaysActive = activeTasks.filter(isTodayTask);
-  const pool = todaysActive.length > 0 ? todaysActive : activeTasks;
-
-  return (
-    pool.slice().sort((a, b) => {
-      const rankA = IMPORTANCE_RANK[normalizeImportance(a.priority || a.importance)];
-      const rankB = IMPORTANCE_RANK[normalizeImportance(b.priority || b.importance)];
-      if (rankA !== rankB) return rankA - rankB;
-
-      const dueA = getTaskDueDate(a) || "9999-99-99";
-      const dueB = getTaskDueDate(b) || "9999-99-99";
-      return dueA.localeCompare(dueB);
-    })[0] || null
-  );
+  return activeTasks.slice().sort(compareByDeadline)[0] || null;
 }
 
 function formatPercentText(value, emptyText = "集計対象なし") {
@@ -193,7 +179,10 @@ function HomePage() {
   const { pending: visibleTasks, waiting: waitingCycleTasks } = splitTasksByRepeatCycle(tasks, now);
   const activeTasks = visibleTasks.filter(isActiveTask);
   const nextTask = pickNextTask(activeTasks);
-  const todaysActive = activeTasks.filter(isTodayTask).filter((task) => !nextTask || task.id !== nextTask.id);
+  const todaysActive = activeTasks
+    .filter(isTodayTask)
+    .filter((task) => !nextTask || task.id !== nextTask.id)
+    .sort(compareByDeadline);
   // 「次にやるタスク」の締切までの残り時間。ホームで一番大きく見せる。
   const nextTaskCountdown = nextTask ? getCountdown(nextTask, now) : null;
 
