@@ -7,16 +7,6 @@ admin.initializeApp();
 
 const db = admin.firestore();
 
-// 頻度ごとの「1日あたり平均何回か」の目安（回数指定がない旧frequencyのタスク用）
-const FREQUENCY_AVERAGE_PER_DAY = {
-  small: 1.5,
-  medium: 3.5,
-  large: 6
-};
-
-// 通知同士を最低これだけ離す
-const MIN_GAP_MINUTES = 60;
-
 // 「うっかり防止リマインダー」：1日1回、この中からランダムに1つ選んで送る。
 // 特定のタスクに紐付かないため、reminders コレクションでは kind: "daily" として扱う。
 const DAILY_REMINDER_MESSAGES = [
@@ -29,35 +19,6 @@ const DAILY_REMINDER_MESSAGES = [
 
 function pickRandomDailyReminderMessage() {
   return DAILY_REMINDER_MESSAGES[Math.floor(Math.random() * DAILY_REMINDER_MESSAGES.length)];
-}
-
-function normalizeFrequencyCount(value) {
-  const count = Number(value);
-  if (!Number.isFinite(count) || count <= 0) return null;
-  return Math.min(10, count);
-}
-
-function getFrequencySpec(task) {
-  const count = normalizeFrequencyCount(task.frequencyCount || task.randomFrequencyCount);
-  if (count) {
-    return {
-      unit: task.frequencyUnit === "week" || task.randomFrequencyUnit === "week" ? "week" : "day",
-      count
-    };
-  }
-
-  return {
-    unit: "day",
-    count: FREQUENCY_AVERAGE_PER_DAY[task.frequency] || FREQUENCY_AVERAGE_PER_DAY.medium
-  };
-}
-
-// 平均回数(3.5回など)を、その期間の実際の回数(3回or4回)に確率的に丸める
-function resolveOccurrenceCount(avgCount) {
-  const floor = Math.floor(avgCount);
-  const frac = avgCount - floor;
-  const bonus = Math.random() < frac ? 1 : 0;
-  return Math.max(1, floor + bonus);
 }
 
 function timeStringToMinutes(timeStr) {
@@ -85,7 +46,7 @@ function isMinuteAllowed(minuteOfDay, startMinutes, endMinutes, excludeTimes) {
 
 // 「必ず通知する時間」(期限からの相対オフセット)が除外時間帯(「通知を辞めてほしい時間」)に
 // かぶっていたら、その除外時間帯が終わる時刻までずらす。①の「ランダムに実行していい時間帯」は
-// ランダム通知(computeBatchSchedule)専用のスコープなので、ここでは意図的に見ない。
+// うっかり防止リマインダー(computeDailyReminderTime)専用のスコープなので、ここでは意図的に見ない。
 // 除外時間帯が連続/重複していても、もう除外時間でなくなるまで繰り返しずらす(念のため上限20回)。
 function shiftPastExcludeTimes(date, excludeTimes) {
   if (!Array.isArray(excludeTimes) || excludeTimes.length === 0) return date;
@@ -134,27 +95,6 @@ function getJstDateParts(date) {
   };
 }
 
-// 月曜=0, 日曜=6
-function getJstMondayIndex(date) {
-  const weekday = new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Tokyo", weekday: "short" }).format(date);
-  const map = { Mon: 0, Tue: 1, Wed: 2, Thu: 3, Fri: 4, Sat: 5, Sun: 6 };
-  return map[weekday];
-}
-
-// 指定日(JST)が属する週の月曜日を求める(年月日はカレンダー上のラベルとして扱うのでUTC演算でよい)
-function getJstWeekStartParts(date) {
-  const { y, m, d } = getJstDateParts(date);
-  const mondayUtcMs = Date.UTC(y, m - 1, d) - getJstMondayIndex(date) * 86400000;
-  const monday = new Date(mondayUtcMs);
-  return { y: monday.getUTCFullYear(), m: monday.getUTCMonth() + 1, d: monday.getUTCDate() };
-}
-
-function computeScheduleKey(unit, referenceDate) {
-  const { y, m, d } = unit === "week" ? getJstWeekStartParts(referenceDate) : getJstDateParts(referenceDate);
-  const prefix = unit === "week" ? "week" : "day";
-  return `${prefix}-${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
-}
-
 // 指定した暦日(JST)の許可時間帯に入る1分刻みの候補時刻を列挙する
 function buildAllowedInstantsForJstDate(y, m, d, startMinutes, endMinutes, excludeTimes, afterDate) {
   const instants = [];
@@ -165,78 +105,6 @@ function buildAllowedInstantsForJstDate(y, m, d, startMinutes, endMinutes, exclu
     instants.push(instant);
   }
   return instants;
-}
-
-// 頻度の単位(日/週)に応じて、対象期間の許可時間帯の候補時刻をすべて集める
-function buildScheduleCandidates(unit, referenceDate, startMinutes, endMinutes, excludeTimes, afterDate) {
-  if (unit === "week") {
-    const { y, m, d } = getJstWeekStartParts(referenceDate);
-    let candidates = [];
-    for (let offset = 0; offset < 7; offset++) {
-      const dayDate = new Date(Date.UTC(y, m - 1, d) + offset * 86400000);
-      candidates = candidates.concat(
-        buildAllowedInstantsForJstDate(
-          dayDate.getUTCFullYear(),
-          dayDate.getUTCMonth() + 1,
-          dayDate.getUTCDate(),
-          startMinutes,
-          endMinutes,
-          excludeTimes,
-          afterDate
-        )
-      );
-    }
-    return candidates;
-  }
-
-  const { y, m, d } = getJstDateParts(referenceDate);
-  return buildAllowedInstantsForJstDate(y, m, d, startMinutes, endMinutes, excludeTimes, afterDate);
-}
-
-// 候補の中からn個を、間隔がなるべく均等になるようバケット分割してランダムに選び、
-// 最低間隔(MIN_GAP_MINUTES)を下回る場合は後ろにずらす
-function pickSpreadTimes(candidates, n) {
-  if (candidates.length === 0 || n <= 0) return [];
-  const count = Math.min(n, candidates.length);
-  const bucketSize = candidates.length / count;
-  const picks = [];
-  for (let i = 0; i < count; i++) {
-    const start = Math.floor(i * bucketSize);
-    const end = Math.floor((i + 1) * bucketSize);
-    const idx = Math.min(start + Math.floor(Math.random() * Math.max(1, end - start)), candidates.length - 1);
-    picks.push(candidates[idx]);
-  }
-  picks.sort((a, b) => a.getTime() - b.getTime());
-  for (let i = 1; i < picks.length; i++) {
-    const minNext = picks[i - 1].getTime() + MIN_GAP_MINUTES * 60000;
-    if (picks[i].getTime() < minNext) picks[i] = new Date(minNext);
-  }
-  return picks;
-}
-
-// 一回きり(繰り返し設定が無い)タスクが期限切れかどうかを判定する。
-// 繰り返しタスクは完了のたびdueDateが次回に進むだけなので対象外にしない
-// （「期限切れ」はそもそも「今回分がまだ未完了」という意味しかないため、呼び出し側でisRepeating判定とセットで使う）。
-// 締切はcomputeCycleDeadlineと同じ考え方（日付だけならその日の終わり）。computeDeadlineDate(0:00)を
-// そのまま使うと、日付だけのタスクが期限当日の0:00に期限切れ扱いになり、当日の通知が止まってしまっていた。
-// computeCycleDeadlineはこの下で定義されているが、function宣言のためホイスティングにより参照可能。
-function isTaskOverdue(task, now) {
-  const due = computeCycleDeadline({ dueDate: task?.dueDate || task?.date, dueTime: task?.dueTime });
-  return !!due && now.getTime() > due.getTime();
-}
-
-// nowは省略可能だが、呼び出し元(onTaskWritten/regenerateReminderSchedules/regenerateTaskBatch)は
-// いずれも処理開始時刻のnowを明示的に渡す（毎回new Date()し直すと僅かなズレが生まれるため）。
-function isChainableTask(task, now = new Date()) {
-  const hasCountFrequency = normalizeFrequencyCount(task?.frequencyCount || task?.randomFrequencyCount);
-  const hasLegacyFrequency = !!task?.frequency && task.frequency !== "none";
-  const isRepeating = !!task?.repeat && task.repeat !== "none";
-
-  // 一回きりのタスクが期限切れなら、以後は通知対象から外す
-  // （頻度指定のバラ撒き通知が期限切れ後も延々届き続ける不具合の対策）。
-  if (!isRepeating && isTaskOverdue(task, now)) return false;
-
-  return !!task && task.status !== "完了" && (hasCountFrequency || hasLegacyFrequency) && task.enabled !== false;
 }
 
 // 「必ず通知する時間」(kind: "fixed")用：期限からの相対オフセット。
@@ -344,7 +212,7 @@ function computePostponeRemindAt(laterTime, now) {
 }
 
 // 「あとでやる」で選んだ時間に、実際にもう一度通知するための予約を1件作る。
-// 既存のkind(fixed/batch/daily)とは別のkind:"postponed"として扱い、本文はsendReminderNotifications側で
+// 既存のkind(fixed/daily)とは別のkind:"postponed"として扱い、本文はsendReminderNotifications側で
 // 「締め切りが近づいています」ではなく、ハードルを下げる軽い文言にする。
 async function createPostponeReminder(uid, taskId, task, userData, laterTime, now) {
   if (!userData || !userData.fcmToken) return;
@@ -382,7 +250,7 @@ function computeFixedReminderTimes(task, now, excludeTimes) {
 }
 
 // 「必ず通知する時間」の未通知予約をすべて作り直す（タスク編集のたび、繰り返しタスクの次回期限への
-// 更新のたびに呼ばれる。batch予約と同じく、書き込みのたびに全消し→計算し直しの単純な方式にすることで、
+// 更新のたびに呼ばれる。書き込みのたびに全消し→計算し直しの単純な方式にすることで、
 // 繰り返しタスクが次の周回に進んでも自動的に新しい期限基準で再スケジュールされるようにする）。
 async function regenerateFixedReminders(uid, taskId, task, userData, now) {
   const existing = await db
@@ -419,85 +287,18 @@ async function regenerateFixedReminders(uid, taskId, task, userData, now) {
   );
 }
 
-// タスクと通知設定から、対象期間(日/週)にばら撒く通知時刻の一覧を計算する
-function computeBatchSchedule(task, settings, referenceDate, afterDate) {
-  const startMinutes = timeStringToMinutes(settings.startTime || "09:00");
-  const endMinutes = timeStringToMinutes(settings.endTime || "21:00");
-  if (startMinutes === endMinutes) return { scheduleKey: null, times: [] };
-
-  const frequencySpec = getFrequencySpec(task);
-  const occurrences = resolveOccurrenceCount(frequencySpec.count);
-  const scheduleKey = computeScheduleKey(frequencySpec.unit, referenceDate);
-  const candidates = buildScheduleCandidates(
-    frequencySpec.unit,
-    referenceDate,
-    startMinutes,
-    endMinutes,
-    settings.excludeTimes,
-    afterDate
-  );
-
-  return { scheduleKey, times: pickSpreadTimes(candidates, occurrences) };
-}
-
-// 対象タスクの未通知バッチ予約をすべて作り直す(タスク編集時、および毎日/毎週の再生成時に呼ぶ)
-async function regenerateTaskBatch(uid, taskId, task, userData, now) {
-  if (!userData || !userData.fcmToken) return;
-  if (!isChainableTask(task, now)) return;
-
-  const settings = userData.notificationSettings || {};
-  if (settings.enabled === false) return;
-
-  const { scheduleKey, times } = computeBatchSchedule(task, settings, now, now);
-
-  const existing = await db
-    .collection("reminders")
-    .where("uid", "==", uid)
-    .where("taskId", "==", taskId)
-    .where("kind", "==", "batch")
-    .where("notified", "==", false)
-    .get();
-  await Promise.all(existing.docs.map((d) => d.ref.delete()));
-
-  if (!scheduleKey || times.length === 0) {
-    console.log(`許可時間帯が見つからずスケジュールをスキップ: uid=${uid}, taskId=${taskId}`);
-    return;
-  }
-
-  const title = task.title || task.name || "リマインダー";
-  await Promise.all(
-    times.map((remindAt) =>
-      db.collection("reminders").add({
-        uid,
-        taskId,
-        kind: "batch",
-        scheduleKey,
-        title,
-        // 本文は送信直前(sendReminderNotifications)でラベル名・期限から組み立てるため、
-        // ここでは持たない（古いbodyのまま送られてしまう事故を避けるため）。
-        remindAt: admin.firestore.Timestamp.fromDate(remindAt),
-        fcmToken: userData.fcmToken,
-        notified: false,
-        updatedAt: admin.firestore.FieldValue.serverTimestamp()
-      })
-    )
-  );
-}
-
 // うっかり防止リマインダー用：通知設定(①の許可時間帯・②の除外時間帯)に従って、
-// 当日ぶん1件だけランダムな時刻を選ぶ。タスクのバッチ予約(computeBatchSchedule)と同じ
-// 時間帯ロジックを流用するが、頻度は常に1日1回固定でよいのでunitは"day"に固定する。
-function computeDailyReminderSchedule(settings, referenceDate) {
+// 当日(JST)の候補時刻からランダムに1つ選ぶ。候補が無ければnullを返す。
+function computeDailyReminderTime(settings, referenceDate) {
   const startMinutes = timeStringToMinutes(settings.startTime || "09:00");
   const endMinutes = timeStringToMinutes(settings.endTime || "21:00");
-  if (startMinutes === endMinutes) return { scheduleKey: null, time: null };
+  if (startMinutes === endMinutes) return null;
 
-  const scheduleKey = computeScheduleKey("day", referenceDate);
-  const candidates = buildScheduleCandidates("day", referenceDate, startMinutes, endMinutes, settings.excludeTimes, null);
-  if (candidates.length === 0) return { scheduleKey, time: null };
+  const { y, m, d } = getJstDateParts(referenceDate);
+  const candidates = buildAllowedInstantsForJstDate(y, m, d, startMinutes, endMinutes, settings.excludeTimes, null);
+  if (candidates.length === 0) return null;
 
-  const time = candidates[Math.floor(Math.random() * candidates.length)];
-  return { scheduleKey, time };
+  return candidates[Math.floor(Math.random() * candidates.length)];
 }
 
 // ユーザー単位のうっかり防止リマインダーの未通知予約を作り直す(毎日0:05の再生成時に呼ぶ)。
@@ -517,8 +318,8 @@ async function regenerateDailyReminder(uid, userData, now) {
   const settings = userData.notificationSettings || {};
   if (settings.enabled === false) return;
 
-  const { scheduleKey, time } = computeDailyReminderSchedule(settings, now);
-  if (!scheduleKey || !time) {
+  const time = computeDailyReminderTime(settings, now);
+  if (!time) {
     console.log(`許可時間帯が見つからずうっかり防止リマインダーをスキップ: uid=${uid}`);
     return;
   }
@@ -526,7 +327,6 @@ async function regenerateDailyReminder(uid, userData, now) {
   await db.collection("reminders").add({
     uid,
     kind: "daily",
-    scheduleKey,
     title: pickRandomDailyReminderMessage(),
     body: "うっかり防止リマインダー",
     remindAt: admin.firestore.Timestamp.fromDate(time),
@@ -536,9 +336,9 @@ async function regenerateDailyReminder(uid, userData, now) {
   });
 }
 
-// タスクの作成・更新・削除のたびに、そのタスクのバッチ予約・固定リマインダー予約を作り直す。
-// 両者は独立した条件（頻度指定の有無／fixedReminders設定の有無）で判定するため、それぞれ個別に
-// 「対象なら作り直す、対象外になったなら未通知分を消す」を行う。
+// タスクの作成・更新・削除のたびに、そのタスクの固定リマインダー予約を作り直す
+// （対象なら作り直す、対象外になったなら未通知分を消す）。
+// 以前あったランダム通知(kind: "batch")の予約作成は廃止した。
 exports.onTaskWritten = onDocumentWritten("users/{uid}/tasks/{taskId}", async (event) => {
   const { uid, taskId } = event.params;
   const after = event.data.after.exists ? event.data.after.data() : null;
@@ -546,21 +346,6 @@ exports.onTaskWritten = onDocumentWritten("users/{uid}/tasks/{taskId}", async (e
 
   const userSnap = await db.collection("users").doc(uid).get();
   const userData = userSnap.exists ? userSnap.data() : null;
-
-  if (isChainableTask(after, now)) {
-    await regenerateTaskBatch(uid, taskId, after, userData, now);
-  } else {
-    // タスクが削除・完了・無効化・単発通知(頻度なし)・期限切れ(繰り返し無し)になった場合は、
-    // 未通知のバッチ予約を止める
-    const staleBatch = await db
-      .collection("reminders")
-      .where("uid", "==", uid)
-      .where("taskId", "==", taskId)
-      .where("kind", "==", "batch")
-      .where("notified", "==", false)
-      .get();
-    await Promise.all(staleBatch.docs.map((d) => d.ref.delete()));
-  }
 
   if (shouldScheduleFixedReminders(after)) {
     await regenerateFixedReminders(uid, taskId, after, userData, now);
@@ -577,8 +362,8 @@ exports.onTaskWritten = onDocumentWritten("users/{uid}/tasks/{taskId}", async (e
   }
 });
 
-// 毎日0:05(JST)に、日単位タスクは当日分、週単位タスクは月曜のみ週全体分のバッチ予約を作り直す。
-// うっかり防止リマインダー(kind: "daily")もタスクとは独立に、全ユーザーぶん同じタイミングで作り直す。
+// 毎日0:05(JST)に、全ユーザーぶんのうっかり防止リマインダー(kind: "daily")を作り直す。
+// （ランダム通知の廃止前は、ここでタスクごとのバッチ予約も作り直していた）
 exports.regenerateReminderSchedules = onSchedule(
   {
     schedule: "5 0 * * *",
@@ -586,33 +371,8 @@ exports.regenerateReminderSchedules = onSchedule(
   },
   async () => {
     const now = new Date();
-    const isMonday = getJstMondayIndex(now) === 0;
-
-    const tasksSnap = await db.collectionGroup("tasks").get();
-    const userDataCache = new Map();
-
-    const taskPromises = tasksSnap.docs.map(async (taskDoc) => {
-      const task = taskDoc.data();
-      if (!isChainableTask(task, now)) return;
-
-      const frequencySpec = getFrequencySpec(task);
-      if (frequencySpec.unit === "week" && !isMonday) return;
-
-      const uid = taskDoc.ref.parent.parent.id;
-      if (!userDataCache.has(uid)) {
-        const userSnap = await db.collection("users").doc(uid).get();
-        userDataCache.set(uid, userSnap.exists ? userSnap.data() : null);
-      }
-
-      await regenerateTaskBatch(uid, taskDoc.id, task, userDataCache.get(uid), now);
-    });
-
     const usersSnap = await db.collection("users").get();
-    const dailyReminderPromises = usersSnap.docs.map((userDoc) =>
-      regenerateDailyReminder(userDoc.id, userDoc.data(), now)
-    );
-
-    await Promise.all([...taskPromises, ...dailyReminderPromises]);
+    await Promise.all(usersSnap.docs.map((userDoc) => regenerateDailyReminder(userDoc.id, userDoc.data(), now)));
   }
 );
 
@@ -623,8 +383,6 @@ exports.sendReminderNotifications = onSchedule(
   },
   async () => {
     const now = admin.firestore.Timestamp.now();
-    // isChainableTask/isTaskOverdueはJSのDateを受け取るため、Firestore Timestampから変換しておく。
-    const nowDate = now.toDate();
 
     const snapshot = await db
       .collection("reminders")
@@ -637,6 +395,14 @@ exports.sendReminderNotifications = onSchedule(
 
     const promises = snapshot.docs.map(async (doc) => {
       const data = doc.data();
+
+      // ランダム通知(kind: "batch")は廃止した。廃止前に作られた予約は送らずに消すだけにする
+      // （予約は最長でも1週間先までなので、廃止から1週間ほどたてばこの分岐は削除してよい）。
+      if (data.kind === "batch") {
+        await doc.ref.delete();
+        return;
+      }
+
       let notificationTitle = data.title || "リマインダー";
       // kind: "daily"（うっかり防止リマインダー、タスクに紐付かない）はdata.bodyをそのまま使う。
       // それ以外は下のif内で、ラベル名・期限から組み立て直す。
@@ -653,24 +419,6 @@ exports.sendReminderNotifications = onSchedule(
           console.log("タスクが完了済み/削除済み。通知をキャンセルして削除。", doc.id);
           await doc.ref.delete();
           return;
-        }
-
-        // ①一回きり(繰り返し無し)のタスクが期限切れの場合、このバッチ通知を最後にして
-        // 「それっきり」にする：今回は普通に送るが、同タスクの残り(未来時刻の分)は削除する。
-        // isChainableTask側(②)は「今後新しく作らせない」対応であり、既に今日作られてしまった
-        // 残りの予約を片付けるのはここ(①)の役目になる（②だけでは当日分を防げないため）。
-        const isRepeating = !!task.repeat && task.repeat !== "none";
-        if (data.kind === "batch" && !isRepeating && isTaskOverdue(task, nowDate)) {
-          const siblings = await db
-            .collection("reminders")
-            .where("uid", "==", data.uid)
-            .where("taskId", "==", data.taskId)
-            .where("kind", "==", "batch")
-            .where("notified", "==", false)
-            .get();
-          await Promise.all(
-            siblings.docs.filter((d) => d.id !== doc.id).map((d) => d.ref.delete())
-          );
         }
 
         notificationTitle = task.title || task.name || data.title || "リマインダー";
@@ -730,7 +478,7 @@ exports.sendReminderNotifications = onSchedule(
         console.log("fcmTokenがない。送信スキップ:", doc.id);
       }
 
-      // バッチ予約は日/週ぶんまとめて事前に作成済みなので、送信後はこの1件を消すだけでよい
+      // 予約はタスク保存時・毎日0:05にまとめて作成済みなので、送信後はこの1件を消すだけでよい
       await doc.ref.delete();
     });
 
@@ -815,7 +563,7 @@ exports.advanceOverdueRepeatingTasks = onSchedule(
 
       if (!advanced) return;
 
-      // batch/fixedの予約は、このdueDate更新で発火するonTaskWrittenが新しい期限で作り直す。
+      // fixedの予約は、このdueDate更新で発火するonTaskWrittenが新しい期限で作り直す。
       // 前の周回で「あとでやる」した再通知(kind: "postponed")だけはonTaskWrittenが扱わないため、ここで消す。
       const stalePostponed = await db
         .collection("reminders")
@@ -903,7 +651,7 @@ function computeNextDueDate(dueDateStr, repeat) {
 }
 
 // taskService.js の cancelPendingReminders と同じ仕様：そのタスクの未通知リマインダー
-// （batch・fixed両方、taskIdで一致する分すべて）を取り消す。
+// （taskIdで一致する分すべて）を取り消す。
 async function cancelAllPendingRemindersForTask(uid, taskId) {
   const snap = await db
     .collection("reminders")

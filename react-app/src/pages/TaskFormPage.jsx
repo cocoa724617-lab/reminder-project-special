@@ -24,20 +24,6 @@ function sanitizeFixedReminders(value) {
     : [];
 }
 
-function clampFrequencyCount(value) {
-  const parsed = parseInt(value, 10);
-  if (!Number.isFinite(parsed)) return 1;
-  return Math.min(10, Math.max(1, parsed));
-}
-
-// 既存 task-form.html の legacyFrequencyFromCount と同じ仕様：
-// 新しい「回数」入力を、通知バックエンドが今も参照する旧 small/medium/large 表現に変換する。
-function legacyFrequencyFromCount(count) {
-  if (count <= 3) return "small";
-  if (count <= 7) return "medium";
-  return "large";
-}
-
 function toDateStr(date) {
   const y = date.getFullYear();
   const m = String(date.getMonth() + 1).padStart(2, "0");
@@ -57,16 +43,11 @@ const emptyFormState = {
   repeatEnabled: false,
   repeatFrequency: "weekly",
   notifyEnabled: true,
-  frequencyUnit: "day",
-  frequencyCount: 3,
   fixedReminders: [],
 };
 
 // 既存 task-form.html の populateForm と同じフォールバック仕様で、編集対象タスクをフォームの初期値へ変換する。
 function buildFormFromTask(existingTask) {
-  const freq = existingTask.frequency || "medium";
-  const fallbackCount = freq === "small" ? 1 : freq === "large" ? 6 : 3;
-
   return {
     name: existingTask.name || existingTask.title || "",
     color: existingTask.color || "none",
@@ -79,8 +60,6 @@ function buildFormFromTask(existingTask) {
     repeatEnabled: !!existingTask.repeat && existingTask.repeat !== "none",
     repeatFrequency: existingTask.repeat && existingTask.repeat !== "none" ? existingTask.repeat : "weekly",
     notifyEnabled: existingTask.enabled !== false,
-    frequencyUnit: existingTask.frequencyUnit || existingTask.randomFrequencyUnit || "day",
-    frequencyCount: clampFrequencyCount(existingTask.frequencyCount || existingTask.randomFrequencyCount || fallbackCount),
     fixedReminders: sanitizeFixedReminders(existingTask.fixedReminders),
   };
 }
@@ -157,8 +136,6 @@ function TaskFormPage() {
       return;
     }
 
-    const frequency = form.notifyEnabled ? legacyFrequencyFromCount(form.frequencyCount) : "none";
-
     const taskObj = {
       ...(existingTask || {}),
       id: editId || null,
@@ -168,9 +145,6 @@ function TaskFormPage() {
       memo: form.description,
       enabled: form.notifyEnabled,
       status: (existingTask && existingTask.status) || "未完了",
-      frequency,
-      frequencyUnit: form.frequencyUnit,
-      frequencyCount: form.frequencyCount,
       priority: form.priority,
       urgency: form.urgency,
       color: form.color,
@@ -354,12 +328,7 @@ function TaskFormPage() {
               <span>
                 通知の詳細設定
                 <span className="field-disclosure-summary">
-                  （
-                  {form.frequencyUnit === "week"
-                    ? `1週間に${form.frequencyCount}回`
-                    : `1日に${form.frequencyCount}回`}
-                  {form.fixedReminders.length > 0 && ` ・固定${form.fixedReminders.length}件`}
-                  ）
+                  （{form.fixedReminders.length > 0 ? `${form.fixedReminders.length}件` : "未設定"}）
                 </span>
               </span>
               <span className="field-disclosure-icon" aria-hidden="true">
@@ -369,43 +338,6 @@ function TaskFormPage() {
 
             <div className={`field-disclosure-panel${isNotifyDetailsOpen ? " is-expanded" : ""}`}>
               <div className="field-disclosure-panel-inner">
-                <div className="modal-field notification-frequency-field">
-                  <span className="modal-field-label">ランダム通知の回数</span>
-                  <div className="frequency-unit-toggle" aria-label="通知回数の単位">
-                    <button
-                      type="button"
-                      className={`frequency-unit-button${form.frequencyUnit === "day" ? " is-selected" : ""}`}
-                      onClick={() => updateField("frequencyUnit", "day")}
-                    >
-                      1日
-                    </button>
-                    <button
-                      type="button"
-                      className={`frequency-unit-button${form.frequencyUnit === "week" ? " is-selected" : ""}`}
-                      onClick={() => updateField("frequencyUnit", "week")}
-                    >
-                      1週間
-                    </button>
-                  </div>
-                  <div className="frequency-count-row">
-                    <input
-                      type="range"
-                      className="frequency-slider"
-                      min="1"
-                      max="10"
-                      step="1"
-                      value={form.frequencyCount}
-                      onChange={(event) => updateField("frequencyCount", clampFrequencyCount(event.target.value))}
-                    />
-                    <span className="frequency-value-label">{form.frequencyCount}回</span>
-                  </div>
-                  <p className="frequency-summary">
-                    {form.frequencyUnit === "week"
-                      ? `1週間に${form.frequencyCount}回くらいランダム通知`
-                      : `1日に${form.frequencyCount}回くらいランダム通知`}
-                  </p>
-                </div>
-
                 <div className="modal-field">
                   <span className="modal-field-label">必ず通知する時間</span>
                   {!canUseFixedReminders ? (

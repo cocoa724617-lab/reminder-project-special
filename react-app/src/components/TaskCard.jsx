@@ -8,18 +8,6 @@ function getReminderLabel(task) {
   if (task.notifyDate) {
     return `通知日時：${task.notifyDate}${task.time ? " " + task.time : ""}`;
   }
-  if (task.frequency && task.frequency !== "none") {
-    if (task.frequencyCount) {
-      const unitLabel = task.frequencyUnit === "week" ? "1週間" : "1日";
-      return `${unitLabel}に${task.frequencyCount}回くらいランダム通知`;
-    }
-    const freqLabel = {
-      small: "少なめ（1〜2回/日）",
-      medium: "普通（3〜4回/日）",
-      large: "多め（5〜7回/日）",
-    }[task.frequency] || task.frequency;
-    return `ランダム通知・${freqLabel}`;
-  }
   if (task.dueDate || task.date) {
     return `期限：${task.dueDate || task.date}${task.dueTime ? " " + task.dueTime : ""}`;
   }
