@@ -209,6 +209,7 @@ function TaskCard({
               <p className="task-remind">
                 📅 {getReminderLabel(task)}
                 {countdown && <span className="task-countdown">{countdown.text}</span>}
+                {countdown?.hint && <span className="task-countdown-hint">{countdown.hint}</span>}
               </p>
               {cycleStatus ? (
                 <span className="status-pill status-cycle-done">

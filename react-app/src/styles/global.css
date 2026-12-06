@@ -1385,6 +1385,20 @@ button:disabled {
   white-space: nowrap;
 }
 
+.task-countdown-hint {
+  margin-left: 8px;
+  color: var(--accent-dark);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.task-info .next-task-countdown-hint {
+  margin: 0 0 6px;
+  color: var(--accent-dark);
+  font-size: 15px;
+  font-weight: 700;
+}
+
 .task-info .next-task-countdown {
   margin: 2px 0 6px;
   color: var(--text);

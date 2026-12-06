@@ -72,8 +72,15 @@ export function formatTimeLeftJa(totalMinutes) {
   return [days && `${days}日`, hours && `${hours}時間`, minutes && `${minutes}分`].filter(Boolean).join("");
 }
 
+// カウントダウンに添える声かけ。残りが少ない段階ほど優先される（2時間前を過ぎたら「もうやらないと！」）。
+const COUNTDOWN_HINTS = [
+  { withinMinutes: 2 * 60, text: "もうやらないと！" },
+  { withinMinutes: 2 * 24 * 60, text: "全体量だけ確認しよう！" },
+];
+
 // 締切までのカウントダウン表示。期限のないタスクは null（何も表示しない）。
 // 残り分数は切り上げる（通知文の「締め切りまであと◯」と同じ丸め方）。
+// hint は残り時間に応じた声かけ（締切の2日前から／2時間前から。無い間や締切後は null）。
 // minutesLeft も返しておく：急ぎ度の色分けや「いつから表示するか」の設定を後から足すときに使う。
 export function getCountdown(task, now = new Date()) {
   const deadline = getCycleDeadline(task?.dueDate || task?.date, task?.dueTime);
@@ -81,8 +88,9 @@ export function getCountdown(task, now = new Date()) {
 
   const currentDate = toDate(now) || new Date();
   const minutesLeft = Math.ceil((deadline.getTime() - currentDate.getTime()) / 60000);
-  if (minutesLeft <= 0) return { text: "締切を過ぎています", minutesLeft };
-  return { text: `あと${formatTimeLeftJa(minutesLeft)}`, minutesLeft };
+  if (minutesLeft <= 0) return { text: "締切を過ぎています", hint: null, minutesLeft };
+  const hint = COUNTDOWN_HINTS.find((h) => minutesLeft <= h.withinMinutes);
+  return { text: `あと${formatTimeLeftJa(minutesLeft)}`, hint: hint ? hint.text : null, minutesLeft };
 }
 
 // 締切が近い順に並べるための比較関数（Array.prototype.sort に渡す）。期限のないタスクは後ろ。

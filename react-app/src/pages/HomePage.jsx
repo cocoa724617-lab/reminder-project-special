@@ -26,7 +26,13 @@ import MetaPillRow from "../components/MetaPillRow.jsx";
 // 締切までの残り時間（期限のないタスクは何も出さない）。
 function CountdownLabel({ task, now }) {
   const countdown = getCountdown(task, now);
-  return countdown ? <span className="task-countdown">{countdown.text}</span> : null;
+  if (!countdown) return null;
+  return (
+    <>
+      <span className="task-countdown">{countdown.text}</span>
+      {countdown.hint && <span className="task-countdown-hint">{countdown.hint}</span>}
+    </>
+  );
 }
 
 function getTaskTitle(task, fallback) {
@@ -249,6 +255,7 @@ function HomePage() {
             <div className="task-info">
               <h3>{getTaskTitle(nextTask, "無題のタスク")}</h3>
               {nextTaskCountdown && <p className="next-task-countdown">{nextTaskCountdown.text}</p>}
+              {nextTaskCountdown?.hint && <p className="next-task-countdown-hint">{nextTaskCountdown.hint}</p>}
               <p className="task-remind">{getReminderLabel(nextTask)}</p>
               <MetaPillRow task={nextTask} labelNames={labelNames} />
             </div>
