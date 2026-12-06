@@ -73,6 +73,7 @@ export function formatTimeLeftJa(totalMinutes) {
 }
 
 // カウントダウンに添える声かけ。残りが少ない段階ほど優先される（2時間前を過ぎたら「もうやらないと！」）。
+// 通知の文面にも同じ声かけを添える。Cloud Functions側 COUNTDOWN_HINTS と同じ内容。変更する場合は両方揃えること。
 const COUNTDOWN_HINTS = [
   { withinMinutes: 2 * 60, text: "もうやらないと！" },
   { withinMinutes: 2 * 24 * 60, text: "全体量だけ確認しよう！" },

@@ -175,6 +175,18 @@ function formatTimeLeftJa(minutesLeft) {
   return [days && `${days}日`, hours && `${hours}時間`, minutes && `${minutes}分`].filter(Boolean).join("");
 }
 
+// 通知・画面のカウントダウンに添える声かけ。残りが少ない段階ほど優先される。
+// クライアント側 taskLabels.js の COUNTDOWN_HINTS と同じ内容。変更する場合は両方揃えること。
+const COUNTDOWN_HINTS = [
+  { withinMinutes: 2 * 60, text: "もうやらないと！" },
+  { withinMinutes: 2 * 24 * 60, text: "全体量だけ確認しよう！" },
+];
+
+function pickCountdownHint(minutesLeft) {
+  const hint = COUNTDOWN_HINTS.find((h) => minutesLeft <= h.withinMinutes);
+  return hint ? hint.text : null;
+}
+
 // react-app/src/utils/taskLabels.js の TASK_LABELS と同じ既定名（色自体は通知本文では使わないため持たない）。
 // 変更する場合はクライアント側とずれないよう両方直すこと。
 const TASK_LABEL_DEFAULT_NAMES = {
@@ -258,6 +270,80 @@ function computeFixedReminderTimes(task, now, excludeTimes) {
     .filter(
       (remindAt) => remindAt && remindAt.getTime() > now.getTime() && remindAt.getTime() <= deadline.getTime()
     );
+}
+
+// ===== 締切までのカウントダウン通知（kind: "countdown"） =====
+// 締切の4日前から、締切と同じ時刻に毎日1回届ける（設定は不要。「通知する」がオンの、期限のあるタスクが対象）。
+// 文面は送信時に「締め切りまであと◯！」＋残りが2日以内なら声かけ（sendReminderNotifications）。
+const COUNTDOWN_NOTIFY_DAYS = 4;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+// 毎日繰り返すタスクは締切が常に1日以内に来るため、カウントダウン通知の対象にしない
+// （毎日「あと1日」が届いてしまう）。
+function shouldScheduleCountdownReminders(task) {
+  return (
+    !!task &&
+    task.status !== "完了" &&
+    task.enabled !== false &&
+    task.repeat !== "daily" &&
+    !!task.dueDate
+  );
+}
+
+// 通知時刻を計算する。締切の「4日前・3日前・2日前・1日前」の同じ時刻。
+// 時刻を決めていない（日付だけの）タスクは「通知してよい時間帯」の開始時刻（既定9:00）に届け、
+// 期限当日の朝にも1回届ける（締切はその日の24:00なので、当日の朝が「あと◯時間」の最後の通知になる）。
+// 除外時間帯(「通知を辞めてほしい時間」)にかぶる場合はずらし、ずらした結果が締切を過ぎるもの・過去のものは作らない。
+function computeCountdownReminderTimes(task, now, settings) {
+  const deadline = computeCycleDeadline(task);
+  if (!deadline) return [];
+
+  const hasTime = /^\d{1,2}:\d{1,2}$/.test(String(task.dueTime || ""));
+  const base = hasTime ? deadline : computeDeadlineDate(task.dueDate, settings.startTime || "09:00");
+  if (!base) return [];
+
+  const lastDaysBefore = hasTime ? 1 : 0;
+  const times = [];
+  for (let daysBefore = COUNTDOWN_NOTIFY_DAYS; daysBefore >= lastDaysBefore; daysBefore--) {
+    times.push(shiftPastExcludeTimes(new Date(base.getTime() - daysBefore * DAY_MS), settings.excludeTimes));
+  }
+  return times.filter((remindAt) => remindAt.getTime() > now.getTime() && remindAt.getTime() <= deadline.getTime());
+}
+
+// カウントダウン通知の未通知予約をすべて作り直す（固定リマインダーと同じく、タスクが書き込まれるたびに全消し→作り直し）。
+async function regenerateCountdownReminders(uid, taskId, task, userData, now) {
+  const existing = await db
+    .collection("reminders")
+    .where("uid", "==", uid)
+    .where("taskId", "==", taskId)
+    .where("kind", "==", "countdown")
+    .where("notified", "==", false)
+    .get();
+  await Promise.all(existing.docs.map((d) => d.ref.delete()));
+
+  if (!userData || !userData.fcmToken) return;
+
+  const settings = userData.notificationSettings || {};
+  if (settings.enabled === false) return;
+
+  const remindTimes = computeCountdownReminderTimes(task, now, settings);
+  if (remindTimes.length === 0) return;
+
+  const title = task.title || task.name || "リマインダー";
+  await Promise.all(
+    remindTimes.map((remindAt) =>
+      db.collection("reminders").add({
+        uid,
+        taskId,
+        kind: "countdown",
+        title,
+        remindAt: admin.firestore.Timestamp.fromDate(remindAt),
+        fcmToken: userData.fcmToken,
+        notified: false,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp()
+      })
+    )
+  );
 }
 
 // 「必ず通知する時間」の未通知予約をすべて作り直す（タスク編集のたび、繰り返しタスクの次回期限への
@@ -371,6 +457,20 @@ exports.onTaskWritten = onDocumentWritten("users/{uid}/tasks/{taskId}", async (e
       .get();
     await Promise.all(staleFixed.docs.map((d) => d.ref.delete()));
   }
+
+  if (shouldScheduleCountdownReminders(after)) {
+    await regenerateCountdownReminders(uid, taskId, after, userData, now);
+  } else {
+    // タスクが削除・完了・無効化・毎日繰り返し・期限なしになった場合は、未通知のカウントダウン通知を止める
+    const staleCountdown = await db
+      .collection("reminders")
+      .where("uid", "==", uid)
+      .where("taskId", "==", taskId)
+      .where("kind", "==", "countdown")
+      .where("notified", "==", false)
+      .get();
+    await Promise.all(staleCountdown.docs.map((d) => d.ref.delete()));
+  }
 });
 
 // 毎日0:05(JST)に、全ユーザーぶんのうっかり防止リマインダー(kind: "daily")を作り直す。
@@ -446,13 +546,15 @@ exports.sendReminderNotifications = onSchedule(
           // （ハードルを下げる狙い。重さを出す「締め切りが近づいています」はここでは使わない）。
           notificationBody = `${labelName}：${notificationTitle}\n開くだけでもOKだよ！`;
         } else {
-          // 「締め切りまであと◯！／ラベル名：タイトル／期限」の3行構成。残り時間は送信した時刻から計算する。
+          // 「締め切りまであと◯！／声かけ／ラベル名：タイトル／期限」の構成。残り時間は送信した時刻から計算する。
+          // 声かけは残りが2日以内（全体量だけ確認しよう！）・2時間以内（もうやらないと！）のときだけ、画面のカウントダウンと同じ内容を添える。
           // 期限を持たないタスクは締め切り自体が無いため、ラベル名とタイトルだけにする。
           const cycleDeadline = computeCycleDeadline({ dueDate: dueDateStr, dueTime: task.dueTime });
           const minutesLeft = cycleDeadline ? Math.ceil((cycleDeadline.getTime() - now.toMillis()) / 60000) : 0;
           const headline = minutesLeft > 0 ? `締め切りまであと${formatTimeLeftJa(minutesLeft)}！` : "締め切りの時間です！";
+          const hint = minutesLeft > 0 ? pickCountdownHint(minutesLeft) : null;
           notificationBody = deadlineText
-            ? `${headline}\n${labelName}：${notificationTitle}\n${deadlineText}`
+            ? [headline, hint, `${labelName}：${notificationTitle}`, deadlineText].filter(Boolean).join("\n")
             : `${labelName}：${notificationTitle}`;
         }
       }
